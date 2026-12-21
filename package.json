@@ -1,0 +1,12 @@
+{
+  "name": "concierge-ai-saas",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev:widget": "pnpm --filter @concierge/widget dev",
+    "dev:admin": "pnpm --filter @concierge/admin dev",
+    "build:widget": "pnpm --filter @concierge/widget build",
+    "build:admin": "pnpm --filter @concierge/admin build",
+    "build": "pnpm build:widget && pnpm build:admin"
+  }
+}
