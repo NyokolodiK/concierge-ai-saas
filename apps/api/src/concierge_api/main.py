@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from concierge_api.config import get_settings
 from concierge_api.routes.concierge import router as concierge_router
+from concierge_api.routes.whatsapp import router as whatsapp_router
 
 
 def create_app() -> FastAPI:
@@ -27,6 +28,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(concierge_router)
+    app.include_router(whatsapp_router)
 
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, str]:

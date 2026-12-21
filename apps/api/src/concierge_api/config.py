@@ -23,6 +23,12 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://concierge:concierge_dev_password@localhost:5432/concierge_saas"
     redis_url: str = "redis://localhost:6379/0"
 
+    whatsapp_api_version: str = "v26.0"
+    whatsapp_verify_token: str = "dev-whatsapp-verify-token"
+    whatsapp_app_secret: str = "replace-with-meta-app-secret"
+    whatsapp_access_token: str = "replace-with-system-user-token"
+    whatsapp_phone_number_id: str = "109876543210001"
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.api_cors_origins.split(",") if origin.strip()]
