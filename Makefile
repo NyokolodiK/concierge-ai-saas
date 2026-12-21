@@ -1,4 +1,4 @@
-.PHONY: up down logs api-dev api-test widget-dev admin-dev
+.PHONY: up down logs migrate seed api-dev api-test widget-dev admin-dev
 
 up:
 	docker compose up -d
@@ -8,6 +8,12 @@ down:
 
 logs:
 	docker compose logs -f
+
+migrate:
+	cd apps/api && uv run python -m concierge_api.db.migrate
+
+seed:
+	cd apps/api && uv run python -m concierge_api.db.migrate --seed
 
 api-dev:
 	cd apps/api && uv run uvicorn concierge_api.main:app --reload --host 0.0.0.0 --port 8000
