@@ -1,0 +1,21 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-canvas: #FAF8F5;
+  --bg-surface: #FFFFFF;
+  --border-subtle: #E7E2D8;
+  --accent-primary: #2C4A3E;
+  --accent-warm: #B87A4B;
+  --text-primary: #1C1917;
+  --text-muted: #6B655E;
+  --status-danger: #B91C1C;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
