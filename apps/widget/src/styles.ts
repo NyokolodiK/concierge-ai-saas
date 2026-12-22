@@ -135,6 +135,12 @@ export const WIDGET_STYLES = `
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1;
+}
+
+.wc-brand > div:last-child {
+  min-width: 0;
+  overflow: hidden;
 }
 
 .wc-logo-mark {
@@ -186,6 +192,7 @@ export const WIDGET_STYLES = `
   font-size: 11px;
   font-weight: 600;
   text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 
