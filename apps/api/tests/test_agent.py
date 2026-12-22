@@ -1,6 +1,5 @@
 """Unit tests for POPIA guardrails, prompt-injection blocking, tool whitelist, and 4-step cap."""
 
-from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 

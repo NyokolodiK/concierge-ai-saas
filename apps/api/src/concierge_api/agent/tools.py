@@ -1,9 +1,10 @@
 """Whitelisted deterministic tools with strict Pydantic v2 validation."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Callable, Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError

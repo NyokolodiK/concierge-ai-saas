@@ -4,7 +4,12 @@ from datetime import date
 from uuid import UUID
 
 from concierge_api.pms.base import PMSAdapter, PMSIntegrationError
-from concierge_api.pms.models import BookingConfirmation, ICalSyncResult, QuoteResult, RoomAvailability
+from concierge_api.pms.models import (
+    BookingConfirmation,
+    ICalSyncResult,
+    QuoteResult,
+    RoomAvailability,
+)
 
 
 class NightsBridgeAdapter(PMSAdapter):

@@ -4,7 +4,12 @@ from abc import ABC, abstractmethod
 from datetime import date
 from uuid import UUID
 
-from concierge_api.pms.models import BookingConfirmation, ICalSyncResult, QuoteResult, RoomAvailability
+from concierge_api.pms.models import (
+    BookingConfirmation,
+    ICalSyncResult,
+    QuoteResult,
+    RoomAvailability,
+)
 
 
 class PMSIntegrationError(Exception):

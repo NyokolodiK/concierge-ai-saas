@@ -53,11 +53,10 @@ async def tenant_connection(
     target_pool = pool or get_db_pool()
     normalized_id = str(UUID(str(property_id)))
 
-    async with target_pool.acquire() as conn:
-        async with conn.transaction():
-            await conn.execute("SET LOCAL ROLE concierge_app")
-            await conn.execute(
-                "SELECT set_config('app.current_property_id', $1, true)",
-                normalized_id,
-            )
-            yield conn
+    async with target_pool.acquire() as conn, conn.transaction():
+        await conn.execute("SET LOCAL ROLE concierge_app")
+        await conn.execute(
+            "SELECT set_config('app.current_property_id', $1, true)",
+            normalized_id,
+        )
+        yield conn

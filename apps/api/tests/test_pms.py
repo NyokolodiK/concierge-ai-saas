@@ -1,6 +1,6 @@
 """Unit tests for PMS pricing, iCal parsing, StandalonePMSAdapter, and NightsBridge stub."""
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
@@ -136,7 +136,7 @@ async def test_standalone_pms_check_availability_respects_bookings_and_blocks() 
 @pytest.mark.asyncio
 async def test_standalone_pms_calculate_quote_persists_exact_zar() -> None:
     quote_uuid = UUID("99999999-9999-9999-9999-999999999999")
-    expires = datetime(2026, 7, 1, 12, 30, tzinfo=timezone.utc)
+    expires = datetime(2026, 7, 1, 12, 30, tzinfo=UTC)
 
     conn = MagicMock()
     conn.fetchrow = AsyncMock(

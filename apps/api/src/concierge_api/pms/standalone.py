@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from secrets import randbelow
 from uuid import UUID
 
@@ -123,8 +123,7 @@ class StandalonePMSAdapter(PMSAdapter):
             booked_count = sum(1 for b_in, b_out in room_bookings if b_in <= stay_date < b_out)
             blocked_count = room_blocked.get(stay_date, 0)
             available_on_night = max(0, total_units - booked_count - blocked_count)
-            if available_on_night < min_units:
-                min_units = available_on_night
+            min_units = min(min_units, available_on_night)
         return min_units
 
     async def check_availability(
@@ -253,7 +252,7 @@ class StandalonePMSAdapter(PMSAdapter):
             subtotal_cents = sum(night.rate_zar_cents for night in breakdown)
             deposit_cents = calculate_deposit_cents(subtotal_cents, deposit_pct)
             nights = len(breakdown)
-            expires_at = datetime.now(timezone.utc) + timedelta(minutes=QUOTE_TTL_MINUTES)
+            expires_at = datetime.now(UTC) + timedelta(minutes=QUOTE_TTL_MINUTES)
 
             quote_row = await conn.fetchrow(
                 """
@@ -317,7 +316,7 @@ class StandalonePMSAdapter(PMSAdapter):
                 raise PMSIntegrationError("Quote not found.")
             if quote_row["status"] in ("expired", "cancelled"):
                 raise PMSIntegrationError(f"Quote is {quote_row['status']}.")
-            if quote_row["expires_at"] < datetime.now(timezone.utc) and payfast_payment_id is None:
+            if quote_row["expires_at"] < datetime.now(UTC) and payfast_payment_id is None:
                 raise PMSIntegrationError("Quote has expired. Please request a fresh quote.")
 
             deposit_paid = payfast_payment_id is not None
