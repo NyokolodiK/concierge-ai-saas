@@ -101,6 +101,163 @@ class OpenAIChatClient:
         return LLMResponse(content=msg.get("content"), tool_calls=parsed_calls)
 
 
+def _sanitize_gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Strip JSON Schema keys unsupported by Gemini functionDeclarations."""
+    cleaned: dict[str, Any] = {}
+    for key, val in schema.items():
+        if key in ("title", "default", "$defs", "additionalProperties"):
+            continue
+        if key == "anyOf" and isinstance(val, list):
+            non_null = [v for v in val if v.get("type") != "null"]
+            if non_null:
+                cleaned.update(_sanitize_gemini_schema(non_null[0]))
+            continue
+        if isinstance(val, dict):
+            cleaned[key] = _sanitize_gemini_schema(val)
+        elif isinstance(val, list):
+            cleaned[key] = [
+                _sanitize_gemini_schema(item) if isinstance(item, dict) else item for item in val
+            ]
+        else:
+            cleaned[key] = val
+    return cleaned
+
+
+class GeminiChatClient:
+    """Async Google Gemini REST client (free-tier compatible via Google AI Studio)."""
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str | None = None,
+        base_url: str = "https://generativelanguage.googleapis.com/v1beta",
+    ) -> None:
+        self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
+        self.model = model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        self.base_url = base_url.rstrip("/")
+
+    @staticmethod
+    def _to_gemini_payload(
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        system_texts: list[str] = []
+        contents: list[dict[str, Any]] = []
+        tool_names_by_id: dict[str, str] = {}
+
+        for msg in messages:
+            role = msg.get("role")
+            if role == "system":
+                if msg.get("content"):
+                    system_texts.append(str(msg["content"]))
+            elif role == "user":
+                contents.append({"role": "user", "parts": [{"text": str(msg.get("content") or "")}]})
+            elif role == "assistant":
+                parts: list[dict[str, Any]] = []
+                if msg.get("content"):
+                    parts.append({"text": str(msg["content"])})
+                for tc in msg.get("tool_calls") or []:
+                    fn = tc.get("function") or {}
+                    name = str(fn.get("name") or "")
+                    if tc.get("id"):
+                        tool_names_by_id[str(tc["id"])] = name
+                    raw_args = fn.get("arguments") or "{}"
+                    args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    parts.append({"functionCall": {"name": name, "args": args}})
+                if parts:
+                    contents.append({"role": "model", "parts": parts})
+            elif role == "tool":
+                tc_id = str(msg.get("tool_call_id") or "")
+                fn_name = tool_names_by_id.get(tc_id, "tool")
+                raw_content = str(msg.get("content") or "{}")
+                try:
+                    parsed = json.loads(raw_content)
+                except json.JSONDecodeError:
+                    parsed = {"result": raw_content}
+                contents.append(
+                    {
+                        "role": "user",
+                        "parts": [{"functionResponse": {"name": fn_name, "response": parsed}}],
+                    }
+                )
+
+        declarations = []
+        for tool in tools:
+            fn = tool.get("function") or {}
+            declarations.append(
+                {
+                    "name": fn.get("name"),
+                    "description": fn.get("description", ""),
+                    "parameters": _sanitize_gemini_schema(fn.get("parameters") or {}),
+                }
+            )
+
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": {"temperature": 0.2},
+        }
+        if system_texts:
+            payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_texts)}]}
+        if declarations:
+            payload["tools"] = [{"functionDeclarations": declarations}]
+        return payload
+
+    @staticmethod
+    def _parse_gemini_response(data: dict[str, Any]) -> LLMResponse:
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return LLMResponse(content="I'm sorry, I couldn't generate a response right now.")
+
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text_chunks: list[str] = []
+        tool_calls: list[LLMToolCall] = []
+
+        for idx, part in enumerate(parts):
+            if part.get("text"):
+                text_chunks.append(str(part["text"]))
+            elif "functionCall" in part:
+                fc = part["functionCall"]
+                tool_calls.append(
+                    LLMToolCall(
+                        id=f"gemini-call-{idx}",
+                        name=str(fc.get("name") or ""),
+                        arguments=dict(fc.get("args") or {}),
+                    )
+                )
+
+        return LLMResponse(
+            content="\n".join(text_chunks).strip() if text_chunks else None,
+            tool_calls=tool_calls,
+        )
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> LLMResponse:
+        if not self.api_key or self.api_key.startswith("AIza-replace"):
+            return LLMResponse(
+                content=(
+                    "Welcome! Our Gemini AI concierge is ready once GEMINI_API_KEY is configured, "
+                    "or I can connect you directly with our reservations team."
+                )
+            )
+
+        url = f"{self.base_url}/models/{self.model}:generateContent"
+        payload = self._to_gemini_payload(messages, tools)
+
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(
+                url,
+                params={"key": self.api_key},
+                json=payload,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+
+        return self._parse_gemini_response(data)
+
+
 class ConciergeEngine:
     """Channel-agnostic bounded agentic loop with POPIA and injection guardrails."""
 

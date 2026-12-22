@@ -4,10 +4,11 @@ from uuid import UUID
 
 from fastapi import APIRouter
 
-from concierge_api.agent.engine import ConciergeEngine, OpenAIChatClient
+from concierge_api.agent.engine import ConciergeEngine, GeminiChatClient, OpenAIChatClient
 from concierge_api.agent.models import AgentReply, IncomingMessage
 from concierge_api.agent.rag import HybridKnowledgeRetriever
 from concierge_api.agent.tools import ToolExecutor
+from concierge_api.config import get_settings
 from concierge_api.pms.standalone import StandalonePMSAdapter
 from concierge_api.routes.payments import get_payfast_adapter
 
@@ -16,6 +17,7 @@ router = APIRouter(prefix="/api/v1/concierge", tags=["concierge"])
 
 def get_concierge_engine(property_id: UUID | None = None) -> ConciergeEngine:
     """Construct a ConciergeEngine with standalone PMS, RAG retriever, and PayFast signer."""
+    settings = get_settings()
     pms = StandalonePMSAdapter()
     retriever = HybridKnowledgeRetriever()
     payfast = get_payfast_adapter()
@@ -39,8 +41,16 @@ def get_concierge_engine(property_id: UUID | None = None) -> ConciergeEngine:
         )
         return result.payment_url
 
+    llm = (
+        OpenAIChatClient()
+        if settings.llm_provider.lower() == "openai"
+        else GeminiChatClient(
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+        )
+    )
     executor = ToolExecutor(pms=pms, retriever=retriever, payment_link_builder=build_payment_url)
-    return ConciergeEngine(llm=OpenAIChatClient(), tool_executor=executor)
+    return ConciergeEngine(llm=llm, tool_executor=executor)
 
 
 @router.post("/chat", response_model=AgentReply)

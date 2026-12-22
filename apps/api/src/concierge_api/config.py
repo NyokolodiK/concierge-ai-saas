@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://concierge:concierge_dev_password@localhost:5432/concierge_saas"
     redis_url: str = "redis://localhost:6379/0"
 
+    llm_provider: str = "gemini"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+
     whatsapp_api_version: str = "v26.0"
     whatsapp_verify_token: str = "dev-whatsapp-verify-token"
     whatsapp_app_secret: str = "replace-with-meta-app-secret"

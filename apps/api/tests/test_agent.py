@@ -8,13 +8,14 @@ import pytest
 from concierge_api.agent import (
     MAX_TOOL_STEPS,
     ConciergeEngine,
+    GeminiChatClient,
     IncomingMessage,
     LLMResponse,
     redact_popia_pii,
     run_pre_llm_guardrails,
 )
 from concierge_api.agent.engine import LLMToolCall
-from concierge_api.agent.tools import ToolExecutionContext, ToolExecutor
+from concierge_api.agent.tools import TOOL_DEFINITIONS, ToolExecutionContext, ToolExecutor
 from concierge_api.pms.models import RoomAvailability
 
 PROPERTY_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -169,3 +170,38 @@ async def test_engine_executes_availability_tool_and_replies() -> None:
     assert len(reply.tool_traces) == 1
     assert reply.tool_traces[0].tool_name == "check_availability"
     assert "R11,200" in reply.reply_text
+
+
+def test_gemini_chat_client_payload_and_tool_call_parsing() -> None:
+    payload = GeminiChatClient._to_gemini_payload(
+        messages=[
+            {"role": "system", "content": "You are a lodge concierge."},
+            {"role": "user", "content": "Check solar power."},
+        ],
+        tools=TOOL_DEFINITIONS,
+    )
+    assert payload["systemInstruction"]["parts"][0]["text"] == "You are a lodge concierge."
+    assert payload["contents"][0]["role"] == "user"
+    assert len(payload["tools"][0]["functionDeclarations"]) == 5
+
+    parsed = GeminiChatClient._parse_gemini_response(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "functionCall": {
+                                    "name": "search_property_knowledge",
+                                    "args": {"query": "solar power"},
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    assert len(parsed.tool_calls) == 1
+    assert parsed.tool_calls[0].name == "search_property_knowledge"
+    assert parsed.tool_calls[0].arguments == {"query": "solar power"}
