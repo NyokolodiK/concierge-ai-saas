@@ -180,3 +180,107 @@ async def test_nightsbridge_stub_and_factory() -> None:
     assert isinstance(get_pms_adapter("standalone"), StandalonePMSAdapter)
     with pytest.raises(PMSIntegrationError, match="Unsupported PMS provider"):
         get_pms_adapter("unknown_pms")
+
+
+@pytest.mark.asyncio
+async def test_nightsbridge_http_adapter_availability_quote_booking_and_ical() -> None:
+    import json
+
+    import httpx
+
+    quote_id = UUID("bbbb1111-1111-1111-1111-111111111111")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/availability"):
+            return httpx.Response(
+                200,
+                json={
+                    "deposit_percentage": 50,
+                    "rooms": [
+                        {
+                            "room_id": str(ROOM_ID),
+                            "code": "NB-VILLA",
+                            "name": "NightsBridge Villa",
+                            "max_guests": 4,
+                            "available_units": 2,
+                            "total_zar_cents": 960000,
+                        }
+                    ],
+                },
+            )
+        if request.url.path.endswith("/quotes"):
+            return httpx.Response(
+                200,
+                json={
+                    "quote_id": str(quote_id),
+                    "room_name": "NightsBridge Villa",
+                    "subtotal_zar_cents": 960000,
+                    "deposit_percentage": 50,
+                },
+            )
+        if request.url.path.endswith("/bookings"):
+            body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "booking_id": str(quote_id),
+                    "booking_ref": "NB-778899",
+                    "room_id": str(ROOM_ID),
+                    "check_in": "2026-07-10",
+                    "check_out": "2026-07-12",
+                    "guests": 2,
+                    "total_zar_cents": 960000,
+                    "deposit_zar_cents": 480000,
+                    "deposit_paid": True,
+                    "status": "confirmed",
+                    "payfast_payment_id": body["payfast_payment_id"],
+                },
+            )
+        if request.url.path.endswith("/ical-sync"):
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(500, text="server error")
+
+    adapter = NightsBridgeAdapter(
+        bbid="BB-1234",
+        api_key="nb-secret-key",
+        transport=httpx.MockTransport(handler),
+    )
+
+    rooms = await adapter.check_availability(PROPERTY_ID, date(2026, 7, 10), date(2026, 7, 12), 2)
+    assert len(rooms) == 1
+    assert rooms[0].total_zar_cents == 960000
+    assert rooms[0].deposit_zar_cents == 480000
+
+    quote = await adapter.calculate_quote(
+        PROPERTY_ID, "sess-nb", ROOM_ID, date(2026, 7, 10), date(2026, 7, 12), 2
+    )
+    assert quote.quote_id == quote_id
+    assert quote.subtotal_zar_cents == 960000
+
+    booking = await adapter.confirm_booking(
+        PROPERTY_ID, quote_id, "whatsapp", "Sipho Dlamini", payfast_payment_id="PF-999"
+    )
+    assert booking.booking_ref == "NB-778899"
+    assert booking.deposit_paid is True
+
+    ical = await adapter.sync_ical(
+        PROPERTY_ID,
+        ROOM_ID,
+        "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260715\nDTEND:20260717\nEND:VEVENT\nEND:VCALENDAR",
+    )
+    assert ical.dates_blocked == 2
+
+
+@pytest.mark.asyncio
+async def test_nightsbridge_sample_mode_returns_sa_lodge_rooms_without_credentials() -> None:
+    adapter = get_pms_adapter("nightsbridge_sample")
+    rooms = await adapter.check_availability(PROPERTY_ID, date(2026, 7, 10), date(2026, 7, 12), 2)
+    assert len(rooms) == 2
+    assert rooms[0].code == "BS-SAVANNA"
+    assert rooms[0].total_zar_cents == 960000
+
+    large_group_rooms = await adapter.check_availability(
+        PROPERTY_ID, date(2026, 7, 10), date(2026, 7, 12), 4
+    )
+    assert len(large_group_rooms) == 1
+    assert large_group_rooms[0].code == "BS-VILLA"

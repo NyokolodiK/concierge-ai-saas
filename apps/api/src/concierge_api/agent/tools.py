@@ -294,5 +294,5 @@ class ToolExecutor:
                     "whatsapp_number": ctx.whatsapp_number,
                 }
             )
-        except (ValidationError, PMSIntegrationError) as exc:
+        except (ValidationError, PMSIntegrationError, RuntimeError) as exc:
             return json.dumps({"error": str(exc)})

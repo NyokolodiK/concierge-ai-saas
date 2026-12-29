@@ -18,5 +18,8 @@ def get_pms_adapter(provider: str = "standalone", config: dict[str, Any] | None 
         return NightsBridgeAdapter(
             bbid=cfg.get("bbid"),
             api_key=cfg.get("api_key"),
+            sample_mode=bool(cfg.get("sample_mode", False)),
         )
+    if normalized == "nightsbridge_sample":
+        return NightsBridgeAdapter(sample_mode=True)
     raise PMSIntegrationError(f"Unsupported PMS provider: {provider}")

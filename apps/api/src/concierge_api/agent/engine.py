@@ -25,6 +25,7 @@ class LLMToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    thought_signature: str | None = None
 
 
 @dataclass
@@ -105,7 +106,14 @@ def _sanitize_gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """Strip JSON Schema keys unsupported by Gemini functionDeclarations."""
     cleaned: dict[str, Any] = {}
     for key, val in schema.items():
-        if key in ("title", "default", "$defs", "additionalProperties"):
+        if key in (
+            "title",
+            "default",
+            "$defs",
+            "additionalProperties",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
+        ):
             continue
         if key == "anyOf" and isinstance(val, list):
             non_null = [v for v in val if v.get("type") != "null"]
@@ -133,7 +141,7 @@ class GeminiChatClient:
         base_url: str = "https://generativelanguage.googleapis.com/v1beta",
     ) -> None:
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
-        self.model = model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        self.model = model or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         self.base_url = base_url.rstrip("/")
 
     @staticmethod
@@ -163,7 +171,10 @@ class GeminiChatClient:
                         tool_names_by_id[str(tc["id"])] = name
                     raw_args = fn.get("arguments") or "{}"
                     args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                    parts.append({"functionCall": {"name": name, "args": args}})
+                    part: dict[str, Any] = {"functionCall": {"name": name, "args": args}}
+                    if tc.get("thought_signature"):
+                        part["thoughtSignature"] = tc["thought_signature"]
+                    parts.append(part)
                 if parts:
                     contents.append({"role": "model", "parts": parts})
             elif role == "tool":
@@ -222,6 +233,7 @@ class GeminiChatClient:
                         id=f"gemini-call-{idx}",
                         name=str(fc.get("name") or ""),
                         arguments=dict(fc.get("args") or {}),
+                        thought_signature=part.get("thoughtSignature"),
                     )
                 )
 
@@ -372,7 +384,33 @@ class ConciergeEngine:
         )
 
         for _step in range(MAX_TOOL_STEPS):
-            llm_response = await self.llm.complete(messages=messages, tools=TOOL_DEFINITIONS)
+            try:
+                llm_response = await self.llm.complete(messages=messages, tools=TOOL_DEFINITIONS)
+            except httpx.HTTPError:
+                rag_json = await self.tool_executor.execute(
+                    "search_property_knowledge",
+                    {"query": guardrail.redacted_text},
+                    ctx,
+                )
+                matches = json.loads(rag_json).get("matches", [])
+                if matches:
+                    top = matches[0]
+                    reply_text = f"{top['title']}: {top['content']}"
+                else:
+                    reply_text = (
+                        f"Our AI assistant is temporarily unavailable. Please reach "
+                        f"{prop['reservations_manager_name']} directly for immediate assistance."
+                    )
+                return AgentReply(
+                    session_id=incoming.session_id,
+                    reply_text=reply_text,
+                    language="en",
+                    tool_traces=ctx.traces,
+                    quotes=ctx.quotes,
+                    payment_ctas=ctx.payment_ctas,
+                    handoff=ctx.handoff,
+                )
+
             if not llm_response.tool_calls:
                 return AgentReply(
                     session_id=incoming.session_id,
@@ -392,6 +430,7 @@ class ConciergeEngine:
                         {
                             "id": tc.id,
                             "type": "function",
+                            "thought_signature": tc.thought_signature,
                             "function": {
                                 "name": tc.name,
                                 "arguments": json.dumps(tc.arguments),
