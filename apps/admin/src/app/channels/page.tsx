@@ -1,17 +1,27 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { adminFetch } from "@/lib/api";
 
 const ALL_LANGUAGES = [
-  "English",
-  "Afrikaans",
-  "isiZulu",
-  "isiXhosa",
-  "German",
-  "French",
-  "Dutch",
-  "Portuguese",
+  { code: "en", label: "English" },
+  { code: "af", label: "Afrikaans" },
+  { code: "zu", label: "isiZulu" },
+  { code: "xh", label: "isiXhosa" },
+  { code: "de", label: "German" },
+  { code: "fr", label: "French" },
+  { code: "nl", label: "Dutch" },
+  { code: "pt", label: "Portuguese" },
 ];
+
+interface ChannelsResponse {
+  lodge_name: string;
+  whatsapp_number: string;
+  whatsapp_phone_number_id: string;
+  supported_languages: string[];
+  widget_theme: "light" | "dark";
+  widget_greeting: string;
+}
 
 export default function ChannelsAndWidgetPage() {
   const [lodgeName, setLodgeName] = useState("Bushveld Sanctuary Lodge");
@@ -19,17 +29,55 @@ export default function ChannelsAndWidgetPage() {
   const [greeting, setGreeting] = useState(
     "Sawubona & welcome! Ask about suite availability, instant ZAR quotes, or solar backup."
   );
-  const [languages, setLanguages] = useState<string[]>(ALL_LANGUAGES);
+  const [languages, setLanguages] = useState<string[]>(ALL_LANGUAGES.map((l) => l.code));
   const [whatsappNumber, setWhatsappNumber] = useState("+27825550142");
   const [phoneNumberId, setPhoneNumberId] = useState("109876543210001");
-  const [payfastMerchantId, setPayfastMerchantId] = useState("10000100");
-  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [copied, setCopied] = useState(false);
+  const [saveMsg, setSaveMsg] = useState("");
 
-  const toggleLanguage = (lang: string) => {
+  useEffect(() => {
+    let active = true;
+    adminFetch<ChannelsResponse>("/api/v1/admin/channels")
+      .then((data) => {
+        if (!active) return;
+        setLodgeName(data.lodge_name);
+        setWhatsappNumber(data.whatsapp_number || "+27825550142");
+        setPhoneNumberId(data.whatsapp_phone_number_id || "109876543210001");
+        if (data.supported_languages?.length) setLanguages(data.supported_languages);
+        if (data.widget_theme === "dark" || data.widget_theme === "light") setTheme(data.widget_theme);
+        if (data.widget_greeting) setGreeting(data.widget_greeting);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const toggleLanguage = (code: string) => {
     setLanguages((prev) =>
-      prev.includes(lang) ? prev.filter((l) => l !== lang) : [...prev, lang]
+      prev.includes(code) ? prev.filter((l) => l !== code) : [...prev, code]
     );
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaveMsg("");
+    try {
+      await adminFetch("/api/v1/admin/channels", {
+        method: "PUT",
+        body: JSON.stringify({
+          lodge_name: lodgeName,
+          whatsapp_number: whatsappNumber,
+          whatsapp_phone_number_id: phoneNumberId,
+          supported_languages: languages.length ? languages : ["en"],
+          widget_theme: theme,
+          widget_greeting: greeting,
+        }),
+      });
+      setSaveMsg("Saved to PostgreSQL");
+    } catch (err) {
+      setSaveMsg(err instanceof Error ? err.message : "Failed to save");
+    }
   };
 
   const embedSnippet = `<script src="https://cdn.concierge.co.za/concierge-widget.iife.js" defer></script>
@@ -50,211 +98,138 @@ export default function ChannelsAndWidgetPage() {
     }
   };
 
-  const isDark = theme === "dark";
-
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Channels &amp; Widget Customizer</h1>
         <p className="text-sm text-muted">
-          Configure Shadow DOM Web Widget appearance, supported languages, WhatsApp v26.0, and PayFast.
+          Configure Shadow DOM Web Widget appearance, supported languages, and WhatsApp Cloud API.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Configuration Controls */}
-        <div className="lg:col-span-6 space-y-5">
-          <section className="bg-surface border border-subtle rounded-card p-5 space-y-4">
-            <h2 className="text-base font-semibold">Appearance &amp; Branding</h2>
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-medium text-muted block mb-1">Lodge Display Name</label>
-                <input
-                  type="text"
-                  value={lodgeName}
-                  onChange={(e) => setLodgeName(e.target.value)}
-                  className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted block mb-1">Widget Theme</label>
-                <div className="flex gap-2">
-                  {(["light", "dark"] as const).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setTheme(t)}
-                      className={`px-3 py-1.5 rounded-control text-xs font-medium capitalize border ${
-                        theme === t
-                          ? "bg-primary text-white border-primary"
-                          : "bg-canvas text-muted border-subtle"
-                      }`}
-                    >
-                      {t === "light" ? "Warm Safari Light" : "Espresso Dark"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted block mb-1">Welcome Greeting</label>
-                <textarea
-                  rows={2}
-                  value={greeting}
-                  onChange={(e) => setGreeting(e.target.value)}
-                  className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-          </section>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <form
+          onSubmit={handleSave}
+          className="bg-surface border border-subtle rounded-card p-5 space-y-4"
+        >
+          <div>
+            <label className="block text-xs font-medium text-muted mb-1">Lodge Display Name</label>
+            <input
+              type="text"
+              value={lodgeName}
+              onChange={(e) => setLodgeName(e.target.value)}
+              className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 text-sm"
+            />
+          </div>
 
-          <section className="bg-surface border border-subtle rounded-card p-5 space-y-3">
-            <h2 className="text-base font-semibold">Multilingual Concierge ({languages.length}/8)</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {ALL_LANGUAGES.map((lang) => (
-                <label
-                  key={lang}
-                  className="flex items-center gap-2 text-xs bg-canvas border border-subtle rounded-control px-2.5 py-2 cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={languages.includes(lang)}
-                    onChange={() => toggleLanguage(lang)}
-                    className="accent-[#2C4A3E]"
-                  />
-                  <span>{lang}</span>
-                </label>
-              ))}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-muted mb-1">WhatsApp Number</label>
+              <input
+                type="text"
+                value={whatsappNumber}
+                onChange={(e) => setWhatsappNumber(e.target.value)}
+                className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 text-sm font-mono"
+              />
             </div>
-          </section>
-
-          <section className="bg-surface border border-subtle rounded-card p-5 space-y-3">
-            <h2 className="text-base font-semibold">WhatsApp Cloud API v26.0 &amp; PayFast</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="text-muted block mb-1">WhatsApp Number</label>
-                <input
-                  type="text"
-                  value={whatsappNumber}
-                  onChange={(e) => setWhatsappNumber(e.target.value)}
-                  className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-muted block mb-1">Meta Phone Number ID</label>
-                <input
-                  type="text"
-                  value={phoneNumberId}
-                  onChange={(e) => setPhoneNumberId(e.target.value)}
-                  className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 font-mono"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="text-muted block mb-1">PayFast Merchant ID (ZAR)</label>
-                <input
-                  type="text"
-                  value={payfastMerchantId}
-                  onChange={(e) => setPayfastMerchantId(e.target.value)}
-                  className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 font-mono"
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-muted mb-1">Phone Number ID</label>
+              <input
+                type="text"
+                value={phoneNumberId}
+                onChange={(e) => setPhoneNumberId(e.target.value)}
+                className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 text-sm font-mono"
+              />
             </div>
-          </section>
+          </div>
 
-          <section className="bg-surface border border-subtle rounded-card p-5 space-y-2">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Shadow DOM Embed Snippet</h2>
-              <button
-                type="button"
-                onClick={() => void copySnippet()}
-                className="px-3 py-1 rounded-control bg-primary text-white text-xs font-medium"
-              >
-                {copied ? "Copied!" : "Copy Snippet"}
-              </button>
-            </div>
-            <pre className="bg-canvas border border-subtle rounded-control p-3 text-[11px] font-mono overflow-x-auto">
-              {embedSnippet}
-            </pre>
-          </section>
-        </div>
-
-        {/* Right: Live Interactive Preview */}
-        <div className="lg:col-span-6 bg-surface border border-subtle rounded-card p-5 flex flex-col gap-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">Live Widget Preview</h2>
-            <div className="flex gap-1.5 bg-canvas border border-subtle rounded-control p-1">
-              {(["desktop", "mobile"] as const).map((mode) => (
+          <div>
+            <label className="block text-xs font-medium text-muted mb-1">Widget Theme</label>
+            <div className="flex gap-2">
+              {(["light", "dark"] as const).map((t) => (
                 <button
-                  key={mode}
+                  key={t}
                   type="button"
-                  onClick={() => setViewport(mode)}
-                  className={`px-2.5 py-1 rounded-control text-xs capitalize ${
-                    viewport === mode ? "bg-primary text-white" : "text-muted"
+                  onClick={() => setTheme(t)}
+                  className={`px-3 py-1.5 rounded-control text-xs font-medium capitalize ${
+                    theme === t ? "bg-primary text-white" : "bg-canvas border border-subtle"
                   }`}
                 >
-                  {mode}
+                  {t}
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="flex-1 bg-canvas border border-subtle rounded-card p-6 flex items-center justify-center">
-            <div
-              className={`rounded-card border overflow-hidden shadow-lg transition-all ${
-                viewport === "mobile" ? "w-[320px]" : "w-[380px]"
-              } ${
-                isDark
-                  ? "bg-[#141210] border-[#332E29] text-[#F5F2EC]"
-                  : "bg-[#FAF8F5] border-[#E7E2D8] text-[#1C1917]"
-              }`}
-            >
-              <div
-                className={`px-4 py-3 border-b flex items-center justify-between ${
-                  isDark ? "bg-[#1E1B18] border-[#332E29]" : "bg-white border-[#E7E2D8]"
-                }`}
-              >
-                <div>
-                  <p className="text-sm font-bold">{lodgeName}</p>
-                  <p className="text-[11px] opacity-70">AI Concierge · Direct ZAR</p>
-                </div>
-                <span className="text-[11px] font-semibold px-2 py-1 rounded-control border border-[#B87A4B] text-[#B87A4B]">
-                  WhatsApp
-                </span>
-              </div>
+          <div>
+            <label className="block text-xs font-medium text-muted mb-1">Greeting Message</label>
+            <textarea
+              rows={2}
+              value={greeting}
+              onChange={(e) => setGreeting(e.target.value)}
+              className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 text-sm"
+            />
+          </div>
 
-              <div className="p-4 space-y-3">
-                <div
-                  className={`rounded-bubble p-3 text-xs border ${
-                    isDark ? "bg-[#1E1B18] border-[#332E29]" : "bg-white border-[#E7E2D8]"
-                  }`}
-                >
-                  {greeting}
-                </div>
-                <div
-                  className={`rounded-bubble p-3 text-xs ml-auto max-w-[80%] ${
-                    isDark ? "bg-[#C8A26A] text-[#141210]" : "bg-[#2C4A3E] text-white"
-                  }`}
-                >
-                  Checking Luxury Bushveld Chalet for 10–12 July.
-                </div>
-                <div
-                  className={`rounded-card p-3 border space-y-2 ${
-                    isDark ? "bg-[#1E1B18] border-[#332E29]" : "bg-white border-[#E7E2D8]"
-                  }`}
-                >
-                  <div className="flex justify-between text-xs font-semibold">
-                    <span>Luxury Bushveld Chalet</span>
-                    <span className="font-mono">R11,200</span>
-                  </div>
-                  <div
-                    className={`text-center py-2 rounded-control text-xs font-semibold ${
-                      isDark ? "bg-[#C8A26A] text-[#141210]" : "bg-[#2C4A3E] text-white"
+          <div>
+            <label className="block text-xs font-medium text-muted mb-2">
+              Supported Guest Languages ({languages.length})
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_LANGUAGES.map((lang) => {
+                const active = languages.includes(lang.code);
+                return (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    onClick={() => toggleLanguage(lang.code)}
+                    className={`px-2.5 py-1 rounded-control text-xs ${
+                      active
+                        ? "bg-primary text-white"
+                        : "bg-canvas border border-subtle text-muted"
                     }`}
                   >
-                    Pay 50% Deposit (R5,600) via PayFast
-                  </div>
-                </div>
-              </div>
+                    {lang.label}
+                  </button>
+                );
+              })}
             </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-2">
+            <span className="text-xs font-mono text-primary">{saveMsg}</span>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-control bg-primary text-white text-xs font-medium"
+            >
+              Save Channel Settings
+            </button>
+          </div>
+        </form>
+
+        <div className="bg-surface border border-subtle rounded-card p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Embeddable Web Component Snippet</h2>
+            <button
+              type="button"
+              onClick={copySnippet}
+              className="text-xs px-2.5 py-1 rounded-control bg-canvas border border-subtle"
+            >
+              {copied ? "Copied!" : "Copy HTML"}
+            </button>
+          </div>
+          <pre className="bg-canvas border border-subtle rounded-control p-3 text-xs font-mono overflow-x-auto">
+            {embedSnippet}
+          </pre>
+          <div
+            className={`rounded-card p-4 border ${
+              theme === "dark"
+                ? "bg-stone-900 text-stone-100 border-stone-700"
+                : "bg-canvas text-ink border-subtle"
+            }`}
+          >
+            <p className="text-xs font-semibold mb-1">{lodgeName}</p>
+            <p className="text-xs opacity-80">{greeting}</p>
           </div>
         </div>
       </div>

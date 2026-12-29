@@ -98,8 +98,10 @@ export function ChatPanel({ config }: ChatPanelProps) {
               <QuoteCard
                 key={quote.quote_id}
                 quote={quote}
+                propertyId={config.propertyId}
                 lodgeName={config.lodgeName}
                 whatsappNumber={config.whatsappNumber}
+                apiUrl={config.apiUrl}
               />
             ))}
 

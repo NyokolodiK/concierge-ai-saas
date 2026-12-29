@@ -1,207 +1,180 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { adminFetch } from "@/lib/api";
 
-type CategoryTab = "All" | "Policies" | "Check-in" | "Load-Shedding & Solar" | "Dining" | "Activities";
-
-interface KnowledgeChunkItem {
+interface LiveChunk {
   id: string;
-  category: Exclude<CategoryTab, "All">;
+  category: string;
   title: string;
   content: string;
-  tokens: number;
-  similarity: number;
+  token_count: number;
+  updated_at: string;
 }
 
-const CHUNKS: KnowledgeChunkItem[] = [
-  {
-    id: "k1",
-    category: "Load-Shedding & Solar",
-    title: "Solar Power, Load-Shedding & Starlink Wi-Fi",
-    content:
-      "Bushveld Sanctuary Lodge is 100% off-grid capable with commercial solar, lithium batteries, and silent backup generator. Air conditioning, plunge pools, and 150+ Mbps Starlink Wi-Fi remain active 24/7.",
-    tokens: 64,
-    similarity: 0.94,
-  },
-  {
-    id: "k2",
-    category: "Check-in",
-    title: "Check-In, Directions & Hoedspruit Airport Transfers",
-    content:
-      "Check-in is from 14:00 and check-out is at 10:00. 25 minutes from Hoedspruit Eastgate Airport (HDS) via R40 and Guernsey Road. Private return transfers are R950 per vehicle (up to 4 guests). Reserve gate closes at 18:00.",
-    tokens: 68,
-    similarity: 0.87,
-  },
-  {
-    id: "k3",
-    category: "Policies",
-    title: "Deposit, Cancellation & Child Policy",
-    content:
-      "A 50% deposit via PayFast secures your direct booking; 50% balance is due 14 days before arrival. Free cancellation up to 30 days before check-in. Children 6+ welcome on open-vehicle game drives.",
-    tokens: 66,
-    similarity: 0.81,
-  },
-  {
-    id: "k4",
-    category: "Dining",
-    title: "All-Inclusive Dining & Boma Dinners",
-    content:
-      "Includes morning rusks & coffee, bush breakfast, light lunch, high tea, and 3-course boma dinner. Halaal-friendly, vegan, vegetarian, and gluten-free menus with 48h notice.",
-    tokens: 56,
-    similarity: 0.78,
-  },
-  {
-    id: "k5",
-    category: "Activities",
-    title: "Big Five Game Drives & Guided Bush Walks",
-    content:
-      "Two daily open-4x4 Big Five game drives depart at 05:30 (summer) / 06:00 (winter) and 15:30 with FGASA-certified field guides. Guided morning bush walks (16+) included.",
-    tokens: 54,
-    similarity: 0.75,
-  },
-];
-
-const CATEGORIES: CategoryTab[] = [
-  "All",
-  "Policies",
-  "Check-in",
-  "Load-Shedding & Solar",
-  "Dining",
-  "Activities",
-];
+const CATEGORIES = ["all", "policies", "directions", "solar", "dining", "activities"] as const;
 
 export default function KnowledgeBasePage() {
-  const [category, setCategory] = useState<CategoryTab>("All");
+  const [chunks, setChunks] = useState<LiveChunk[]>([]);
+  const [category, setCategory] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [testQuery, setTestQuery] = useState("Does load-shedding affect Wi-Fi or aircon?");
+  const [liveSynced, setLiveSynced] = useState(false);
 
-  const visibleChunks = CHUNKS.filter((c) => {
-    const matchCat = category === "All" || c.category === category;
-    const matchSearch =
+  const [newCategory, setNewCategory] = useState("policies");
+  const [newTitle, setNewTitle] = useState("");
+  const [newContent, setNewContent] = useState("");
+  const [statusMsg, setStatusMsg] = useState("");
+
+  const loadChunks = useCallback(async () => {
+    try {
+      const res = await adminFetch<{ chunks: LiveChunk[] }>("/api/v1/admin/knowledge");
+      setChunks(res.chunks);
+      setLiveSynced(true);
+    } catch {
+      setLiveSynced(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadChunks();
+  }, [loadChunks]);
+
+  const handleAddChunk = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatusMsg("");
+    try {
+      const created = await adminFetch<{ title: string; embedded: boolean }>(
+        "/api/v1/admin/knowledge",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            category: newCategory,
+            title: newTitle.trim(),
+            content: newContent.trim(),
+          }),
+        }
+      );
+      setStatusMsg(
+        `Saved "${created.title}" (${created.embedded ? "pgvector embedded" : "FTS indexed"})`
+      );
+      setNewTitle("");
+      setNewContent("");
+      await loadChunks();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to save knowledge chunk");
+    }
+  };
+
+  const filtered = chunks.filter((c) => {
+    const matchesCat = category === "all" || c.category.toLowerCase() === category;
+    const matchesSearch =
       !search.trim() ||
       c.title.toLowerCase().includes(search.toLowerCase()) ||
       c.content.toLowerCase().includes(search.toLowerCase());
-    return matchCat && matchSearch;
+    return matchesCat && matchesSearch;
   });
-
-  const rankedMatches = CHUNKS.filter((c) => {
-    const q = testQuery.toLowerCase();
-    return (
-      q.split(/\s+/).some((word) => word.length > 2 && (c.title + " " + c.content).toLowerCase().includes(word))
-    );
-  }).slice(0, 3);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Knowledge Base (RAG Manager)</h1>
-        <p className="text-sm text-muted">
-          Multi-tenant pgvector + FTS chunks scoped to Bushveld Sanctuary Lodge.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Knowledge Base &amp; RAG</h1>
+          <p className="text-sm text-muted">
+            Manage verified property chunks indexed in PostgreSQL pgvector + FTS.
+          </p>
+        </div>
+        <span className="font-mono text-xs px-3 py-1.5 rounded-control bg-surface border border-subtle text-muted">
+          {liveSynced ? `${chunks.length} Live Chunks` : "API Offline"}
+        </span>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Search + Category Tabs + Chunk Cards */}
-        <div className="lg:col-span-8 space-y-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search indexed knowledge chunks..."
-              className="flex-1 min-w-[220px] bg-surface border border-subtle rounded-control px-3 py-2 text-sm outline-none focus:border-primary"
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategory(cat)}
-                className={`px-3 py-1.5 rounded-control text-xs font-medium transition-colors ${
-                  category === cat
-                    ? "bg-primary text-white"
-                    : "bg-surface border border-subtle text-muted hover:text-ink"
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-3">
-            {visibleChunks.map((chunk) => (
-              <article
-                key={chunk.id}
-                className="bg-surface border border-subtle rounded-card p-4 space-y-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <h2 className="font-semibold text-sm">{chunk.title}</h2>
-                    <span className="text-[11px] px-2 py-0.5 rounded-control bg-canvas border border-subtle text-muted">
-                      {chunk.category}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] text-muted">{chunk.tokens} tokens</span>
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-primary/15 text-primary">
-                      Vector-Indexed
-                    </span>
-                  </div>
-                </div>
-                <p className="text-xs text-muted leading-relaxed">{chunk.content}</p>
-              </article>
-            ))}
-          </div>
+      <form
+        onSubmit={handleAddChunk}
+        className="bg-surface border border-subtle rounded-card p-5 space-y-3"
+      >
+        <h2 className="text-sm font-semibold">Add Verified Knowledge Chunk</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <select
+            value={newCategory}
+            onChange={(e) => setNewCategory(e.target.value)}
+            className="bg-canvas border border-subtle rounded-control px-3 py-2 text-sm"
+          >
+            <option value="policies">Policies</option>
+            <option value="directions">Directions &amp; Check-in</option>
+            <option value="solar">Load-Shedding &amp; Solar</option>
+            <option value="dining">Dining</option>
+            <option value="activities">Activities</option>
+          </select>
+          <input
+            type="text"
+            required
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+            placeholder="Chunk title (e.g. Gate Closing Times)"
+            className="sm:col-span-3 bg-canvas border border-subtle rounded-control px-3 py-2 text-sm"
+          />
         </div>
+        <textarea
+          required
+          rows={3}
+          value={newContent}
+          onChange={(e) => setNewContent(e.target.value)}
+          placeholder="Verified property details..."
+          className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 text-sm"
+        />
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-mono text-primary">{statusMsg}</span>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-control bg-primary text-white text-xs font-medium"
+          >
+            Save &amp; Index Chunk
+          </button>
+        </div>
+      </form>
 
-        {/* Right: Test AI Retrieval Drawer */}
-        <aside className="lg:col-span-4 bg-surface border border-subtle rounded-card p-5 space-y-4 h-fit">
-          <div>
-            <h2 className="text-base font-semibold">Test AI Retrieval</h2>
-            <p className="text-xs text-muted">Simulate hybrid pgvector + FTS query</p>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {CATEGORIES.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategory(cat)}
+              className={`px-3 py-1.5 rounded-control text-xs font-medium capitalize ${
+                category === cat
+                  ? "bg-primary text-white"
+                  : "bg-surface border border-subtle text-muted hover:text-ink"
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Filter knowledge..."
+          className="w-full sm:w-64 bg-surface border border-subtle rounded-control px-3 py-1.5 text-sm"
+        />
+      </div>
 
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-muted block">Guest Test Query</label>
-            <input
-              type="text"
-              value={testQuery}
-              onChange={(e) => setTestQuery(e.target.value)}
-              className="w-full bg-canvas border border-subtle rounded-control px-3 py-2 text-xs outline-none focus:border-primary"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-muted uppercase tracking-wider">
-              Top Retrieved Chunks
-            </p>
-            {(rankedMatches.length > 0 ? rankedMatches : [CHUNKS[0]]).map((m) => (
-              <div
-                key={m.id}
-                className="rounded-control bg-canvas border border-subtle p-2.5 space-y-1"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium truncate">{m.title}</span>
-                  <span className="font-mono text-[11px] font-semibold text-primary">
-                    {m.similarity.toFixed(2)}
-                  </span>
-                </div>
-                <p className="text-[11px] text-muted line-clamp-2">{m.content}</p>
-              </div>
-            ))}
-          </div>
-
-          <div className="rounded-control bg-primary/5 border border-primary/20 p-3 space-y-1.5">
-            <p className="text-xs font-semibold text-primary">Live AI Draft Answer</p>
-            <p className="text-xs text-ink leading-relaxed">
-              Bushveld Sanctuary Lodge is 100% off-grid capable with commercial solar and lithium
-              battery backup—air conditioning and 150+ Mbps Starlink Wi-Fi stay on 24/7 during
-              load-shedding.
-            </p>
-          </div>
-        </aside>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {filtered.map((chunk) => (
+          <article
+            key={chunk.id}
+            className="bg-surface border border-subtle rounded-card p-5 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-mono uppercase px-2 py-0.5 rounded bg-canvas text-muted">
+                {chunk.category}
+              </span>
+              <span className="text-xs font-mono text-muted">{chunk.token_count} tokens</span>
+            </div>
+            <h3 className="font-semibold text-sm">{chunk.title}</h3>
+            <p className="text-xs text-muted leading-relaxed">{chunk.content}</p>
+          </article>
+        ))}
       </div>
     </div>
   );

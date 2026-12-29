@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { adminFetch } from "@/lib/api";
 import { INITIAL_CONVERSATIONS, type InboxConversation } from "@/lib/demo-data";
 
 type FilterTab = "All" | "Needs Human" | "WhatsApp" | "Web Widget";
@@ -10,6 +11,25 @@ export default function LiveInboxPage() {
   const [filter, setFilter] = useState<FilterTab>("All");
   const [selectedId, setSelectedId] = useState<string>(INITIAL_CONVERSATIONS[0].id);
   const [replyDraft, setReplyDraft] = useState("");
+  const [liveSynced, setLiveSynced] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    adminFetch<{ conversations: InboxConversation[] }>("/api/v1/admin/inbox")
+      .then((data) => {
+        if (active && data.conversations?.length) {
+          setConversations(data.conversations);
+          setSelectedId(data.conversations[0].id);
+          setLiveSynced(true);
+        }
+      })
+      .catch(() => {
+        if (active) setLiveSynced(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const filtered = conversations.filter((c) => {
     if (filter === "Needs Human") return c.status === "needs_human";
@@ -20,22 +40,23 @@ export default function LiveInboxPage() {
 
   const active = conversations.find((c) => c.id === selectedId) ?? filtered[0] ?? conversations[0];
 
-  const toggleTakeover = () => {
+  const toggleTakeover = async () => {
+    const nextStatus = active.status === "human_takeover" ? "ai_active" : "human_takeover";
     setConversations((prev) =>
-      prev.map((c) =>
-        c.id === active.id
-          ? {
-              ...c,
-              status: c.status === "human_takeover" ? "ai_active" : "human_takeover",
-            }
-          : c
-      )
+      prev.map((c) => (c.id === active.id ? { ...c, status: nextStatus } : c))
     );
+    if (liveSynced) {
+      await adminFetch(`/api/v1/admin/inbox/${encodeURIComponent(active.id)}/takeover`, {
+        method: "POST",
+        body: JSON.stringify({ status: nextStatus }),
+      }).catch(() => undefined);
+    }
   };
 
-  const sendStaffReply = (e: React.FormEvent) => {
+  const sendStaffReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!replyDraft.trim()) return;
+    const text = replyDraft.trim();
     setConversations((prev) =>
       prev.map((c) =>
         c.id === active.id
@@ -47,7 +68,7 @@ export default function LiveInboxPage() {
                 {
                   id: `staff-${Date.now()}`,
                   role: "staff",
-                  content: replyDraft.trim(),
+                  content: text,
                   timestamp: new Date().toLocaleTimeString([], {
                     hour: "2-digit",
                     minute: "2-digit",
@@ -59,6 +80,12 @@ export default function LiveInboxPage() {
       )
     );
     setReplyDraft("");
+    if (liveSynced) {
+      await adminFetch(`/api/v1/admin/inbox/${encodeURIComponent(active.id)}/reply`, {
+        method: "POST",
+        body: JSON.stringify({ content: text }),
+      }).catch(() => undefined);
+    }
   };
 
   const updateNotes = (notes: string) => {

@@ -1,18 +1,56 @@
+import { useState } from "preact/hooks";
 import { buildWhatsAppLink, formatZarFromCents } from "../state";
 import type { QuoteCardData } from "../types";
 
 interface QuoteCardProps {
   quote: QuoteCardData;
+  propertyId: string;
   lodgeName: string;
   whatsappNumber: string;
+  apiUrl?: string;
 }
 
-export function QuoteCard({ quote, lodgeName, whatsappNumber }: QuoteCardProps) {
+export function QuoteCard({ quote, propertyId, lodgeName, whatsappNumber, apiUrl }: QuoteCardProps) {
+  const [guestName, setGuestName] = useState("");
+  const [guestEmail, setGuestEmail] = useState("");
+  const [bookingRef, setBookingRef] = useState<string | null>(null);
+  const [paymentUrl, setPaymentUrl] = useState<string | undefined>(quote.payment_url);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
   const perNightCents = Math.round(quote.subtotal_zar_cents / Math.max(1, quote.nights));
   const waHref = buildWhatsAppLink(whatsappNumber, lodgeName);
-  const payUrl =
-    quote.payment_url ||
-    `https://sandbox.payfast.co.za/eng/process?m_payment_id=${encodeURIComponent(quote.quote_id)}`;
+
+  const handleAutoBook = async (e: Event) => {
+    e.preventDefault();
+    if (!guestName.trim() || submitting) return;
+    setSubmitting(true);
+    setErrorMsg(null);
+    const base = (apiUrl || "http://127.0.0.1:8011").replace(/\/$/, "");
+    try {
+      const res = await fetch(`${base}/api/v1/concierge/book`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          property_id: propertyId,
+          quote_id: quote.quote_id,
+          guest_name: guestName.trim(),
+          guest_email: guestEmail.trim() || null,
+          channel: "web_widget",
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Booking failed (${res.status})`);
+      }
+      const data = (await res.json()) as { booking_ref: string; payment_url: string };
+      setBookingRef(data.booking_ref);
+      setPaymentUrl(data.payment_url);
+    } catch {
+      setErrorMsg("Could not finalize booking right now. Please try WhatsApp.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <article class="wc-quote-card" aria-label={`Quote for ${quote.room_name}`}>
@@ -27,7 +65,7 @@ export function QuoteCard({ quote, lodgeName, whatsappNumber }: QuoteCardProps) 
       <div class="wc-quote-body">
         <div class="wc-quote-top">
           <div class="wc-quote-title">{quote.room_name}</div>
-          <span class="wc-badge-avail">Available</span>
+          <span class="wc-badge-avail">{bookingRef ? `Reserved ${bookingRef}` : "Available"}</span>
         </div>
 
         <div class="wc-quote-meta">
@@ -54,14 +92,38 @@ export function QuoteCard({ quote, lodgeName, whatsappNumber }: QuoteCardProps) 
           <span class="wc-mono">{formatZarFromCents(quote.deposit_zar_cents)}</span>
         </div>
 
-        <a
-          class="wc-payfast-btn"
-          href={payUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Pay {quote.deposit_percentage}% Deposit via PayFast
-        </a>
+        {paymentUrl ? (
+          <a
+            class="wc-payfast-btn"
+            href={paymentUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Pay {quote.deposit_percentage}% Deposit via PayFast
+          </a>
+        ) : (
+          <form onSubmit={handleAutoBook} style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+            <input
+              type="text"
+              required
+              placeholder="Your full name to reserve"
+              value={guestName}
+              onInput={(e) => setGuestName((e.target as HTMLInputElement).value)}
+              style="padding:7px 9px;border-radius:6px;border:1px solid #d6d3d1;font-size:12px;"
+            />
+            <input
+              type="email"
+              placeholder="Email for confirmation (optional)"
+              value={guestEmail}
+              onInput={(e) => setGuestEmail((e.target as HTMLInputElement).value)}
+              style="padding:7px 9px;border-radius:6px;border:1px solid #d6d3d1;font-size:12px;"
+            />
+            <button type="submit" class="wc-payfast-btn" disabled={submitting}>
+              {submitting ? "Reserving suite…" : `Book Now & Pay ${quote.deposit_percentage}% Deposit`}
+            </button>
+            {errorMsg && <div style="font-size:11px;color:#b91c1c;">{errorMsg}</div>}
+          </form>
+        )}
 
         <a
           class="wc-quote-wa-link"

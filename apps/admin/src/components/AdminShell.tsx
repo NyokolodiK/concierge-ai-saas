@@ -2,15 +2,17 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   BookOpen,
   CalendarCheck,
   LayoutDashboard,
+  Lock,
   MessageSquare,
   Radio,
   ShieldCheck,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { clearStoredAdminKey, getStoredAdminKey, setStoredAdminKey } from "@/lib/api";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: LayoutDashboard },
@@ -23,20 +25,85 @@ const NAV_ITEMS = [
 
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const [adminKey, setAdminKey] = useState<string>("");
+  const [draftKey, setDraftKey] = useState<string>("");
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    setAdminKey(getStoredAdminKey());
+    setReady(true);
+  }, []);
+
+  const handleUnlock = (e: FormEvent) => {
+    e.preventDefault();
+    if (!draftKey.trim()) return;
+    setStoredAdminKey(draftKey);
+    setAdminKey(draftKey.trim());
+    setDraftKey("");
+  };
+
+  if (ready && !adminKey) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-canvas text-ink p-4">
+        <form
+          onSubmit={handleUnlock}
+          className="w-full max-w-sm bg-surface border border-subtle rounded-card p-6 space-y-4"
+        >
+          <div className="flex items-center gap-2.5">
+            <Lock className="w-5 h-5 text-primary" />
+            <h1 className="text-lg font-semibold">Property Admin Sign-In</h1>
+          </div>
+          <p className="text-xs text-muted">
+            Enter your <code className="font-mono">ADMIN_API_KEY</code> to access live bookings,
+            inbox takeover, and property knowledge.
+          </p>
+          <input
+            type="password"
+            value={draftKey}
+            onChange={(e) => setDraftKey(e.target.value)}
+            placeholder="Admin API Key"
+            className="w-full px-3 py-2 text-sm rounded-control border border-subtle bg-canvas"
+            required
+          />
+          <button
+            type="submit"
+            className="w-full py-2 rounded-control bg-primary text-white text-sm font-medium"
+          >
+            Unlock Admin Portal
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-canvas text-ink">
       <aside className="w-64 shrink-0 bg-surface border-r border-subtle flex flex-col justify-between">
         <div>
           <div className="px-5 py-5 border-b border-subtle">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-control bg-primary text-white flex items-center justify-center font-bold text-sm">
-                BS
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-control bg-primary text-white flex items-center justify-center font-bold text-sm">
+                  BS
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold truncate">Bushveld Sanctuary</p>
+                  <p className="text-xs text-muted truncate">Greater Kruger · ZAR</p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold truncate">Bushveld Sanctuary</p>
-                <p className="text-xs text-muted truncate">Greater Kruger · ZAR</p>
-              </div>
+              {adminKey ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearStoredAdminKey();
+                    setAdminKey("");
+                  }}
+                  className="text-xs text-muted hover:text-ink"
+                  title="Lock Admin Session"
+                >
+                  Lock
+                </button>
+              ) : null}
             </div>
           </div>
 
