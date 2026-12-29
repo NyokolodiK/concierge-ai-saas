@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "preact/hooks";
+import { renderMarkdown } from "../markdown";
 import {
   activeHandoff,
   buildWhatsAppLink,
@@ -91,7 +92,7 @@ export function ChatPanel({ config }: ChatPanelProps) {
                 msg.guardrail_triggered ? " wc-bubble--danger" : ""
               }`}
             >
-              {msg.content}
+              {msg.role === "assistant" ? renderMarkdown(msg.content) : msg.content}
             </div>
 
             {msg.quotes?.map((quote) => (

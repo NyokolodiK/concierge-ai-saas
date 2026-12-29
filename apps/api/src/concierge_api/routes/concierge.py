@@ -1,8 +1,12 @@
 """Channel-agnostic concierge chat route."""
 
+import asyncio
+import json
+from collections.abc import AsyncIterator
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from concierge_api.agent.engine import ConciergeEngine, GeminiChatClient, OpenAIChatClient
@@ -61,6 +65,33 @@ async def concierge_chat(message: IncomingMessage) -> AgentReply:
     """Handle an incoming message from Web Widget or WhatsApp."""
     engine = get_concierge_engine(property_id=message.property_id)
     return await engine.handle_message(message)
+
+
+@router.post("/chat/stream")
+async def concierge_chat_stream(message: IncomingMessage) -> StreamingResponse:
+    """Stream concierge reply tokens and final structured payload over SSE."""
+    engine = get_concierge_engine(property_id=message.property_id)
+
+    async def event_stream() -> AsyncIterator[str]:
+        yield f"event: status\ndata: {json.dumps({'status': 'Checking live availability & ZAR rates...'})}\n\n"
+        reply = await engine.handle_message(message)
+        words = reply.reply_text.split(" ")
+        for idx in range(0, len(words), 3):
+            chunk = " ".join(words[idx : idx + 3])
+            if idx + 3 < len(words):
+                chunk += " "
+            yield f"event: token\ndata: {json.dumps({'delta': chunk})}\n\n"
+            await asyncio.sleep(0.015)
+        yield f"event: done\ndata: {reply.model_dump_json()}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 class DirectBookRequest(BaseModel):

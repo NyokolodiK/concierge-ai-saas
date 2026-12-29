@@ -481,4 +481,30 @@ export const WIDGET_STYLES = `
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+.wc-md p {
+  margin: 0 0 6px 0;
+}
+
+.wc-md p:last-child {
+  margin-bottom: 0;
+}
+
+.wc-md ul,
+.wc-md ol {
+  margin: 4px 0 6px 18px;
+  padding: 0;
+}
+
+.wc-md li {
+  margin-bottom: 3px;
+}
+
+.wc-md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  background: rgba(0, 0, 0, 0.06);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
 `;

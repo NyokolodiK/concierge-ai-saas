@@ -50,24 +50,16 @@ export async function sendWidgetMessage(text: string, config: WidgetConfig): Pro
   inputDraft.value = "";
   isThinking.value = true;
 
-  try {
-    const res = await fetch(`${config.apiUrl.replace(/\/$/, "")}/api/v1/concierge/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        property_id: config.propertyId,
-        session_id: sessionId,
-        channel: "web_widget",
-        sender_id: sessionId,
-        text: trimmed,
-      }),
-    });
+  const apiBase = config.apiUrl.replace(/\/$/, "");
+  const payload = JSON.stringify({
+    property_id: config.propertyId,
+    session_id: sessionId,
+    channel: "web_widget",
+    sender_id: sessionId,
+    text: trimmed,
+  });
 
-    if (!res.ok) {
-      throw new Error(`API returned ${res.status}`);
-    }
-
-    const data = await res.json();
+  const applyFinalReply = (assistantId: string, data: any) => {
     const paymentByQuote = new Map<string, string>();
     for (const cta of data.payment_ctas ?? []) {
       paymentByQuote.set(cta.quote_id, cta.payment_url);
@@ -82,18 +74,96 @@ export async function sendWidgetMessage(text: string, config: WidgetConfig): Pro
       activeHandoff.value = data.handoff;
     }
 
-    messages.value = [
-      ...messages.value,
-      {
-        id: `a-${Date.now()}`,
-        role: "assistant",
-        content: data.reply_text || "I'm here to help with your stay.",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        quotes: quoteCards,
-        handoff: data.handoff ?? null,
-        guardrail_triggered: data.guardrail_triggered ?? null,
-      },
-    ];
+    const existing = messages.value.some((m) => m.id === assistantId);
+    const updatedMsg: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: data.reply_text || "I'm here to help with your stay.",
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      quotes: quoteCards,
+      handoff: data.handoff ?? null,
+      guardrail_triggered: data.guardrail_triggered ?? null,
+    };
+
+    messages.value = existing
+      ? messages.value.map((m) => (m.id === assistantId ? updatedMsg : m))
+      : [...messages.value, updatedMsg];
+  };
+
+  try {
+    const streamRes = await fetch(`${apiBase}/api/v1/concierge/chat/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+    });
+
+    if (streamRes.ok && streamRes.body) {
+      const assistantId = `a-${Date.now()}`;
+      const reader = streamRes.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let streamedText = "";
+      let receivedDone = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() ?? "";
+
+        for (const rawEvent of events) {
+          const lines = rawEvent.split("\n");
+          let eventType = "message";
+          let dataStr = "";
+          for (const line of lines) {
+            if (line.startsWith("event:")) eventType = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          const parsed = JSON.parse(dataStr);
+
+          if (eventType === "token" && parsed.delta) {
+            isThinking.value = false;
+            streamedText += parsed.delta;
+            const exists = messages.value.some((m) => m.id === assistantId);
+            if (!exists) {
+              messages.value = [
+                ...messages.value,
+                {
+                  id: assistantId,
+                  role: "assistant",
+                  content: streamedText,
+                  timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                },
+              ];
+            } else {
+              messages.value = messages.value.map((m) =>
+                m.id === assistantId ? { ...m, content: streamedText } : m
+              );
+            }
+          } else if (eventType === "done") {
+            receivedDone = true;
+            isThinking.value = false;
+            applyFinalReply(assistantId, parsed);
+          }
+        }
+      }
+      if (receivedDone) return;
+    }
+
+    const res = await fetch(`${apiBase}/api/v1/concierge/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+    });
+
+    if (!res.ok) {
+      throw new Error(`API returned ${res.status}`);
+    }
+
+    const data = await res.json();
+    applyFinalReply(`a-${Date.now()}`, data);
   } catch {
     messages.value = [
       ...messages.value,
