@@ -9,11 +9,12 @@ class Settings(BaseSettings):
     """Runtime settings for the Concierge API."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", "../../.env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
+    app_env: str = "development"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     api_cors_origins: str = "http://localhost:3000,http://localhost:5173"
@@ -25,7 +26,7 @@ class Settings(BaseSettings):
 
     llm_provider: str = "gemini"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     whatsapp_api_version: str = "v26.0"
     whatsapp_verify_token: str = "dev-whatsapp-verify-token"
@@ -44,6 +45,23 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.api_cors_origins.split(",") if origin.strip()]
+
+    def validate_production_settings(self) -> list[str]:
+        """Return a list of insecure-config errors when running with app_env == 'production'."""
+        if self.app_env.lower() != "production":
+            return []
+        errors: list[str] = []
+        if not self.admin_api_key or self.admin_api_key == "dev-admin-api-key-change-in-prod":
+            errors.append("ADMIN_API_KEY must be rotated from the development default.")
+        if self.payfast_sandbox:
+            errors.append("PAYFAST_SANDBOX must be false in production.")
+        if "replace-with" in self.whatsapp_app_secret or not self.whatsapp_app_secret:
+            errors.append("WHATSAPP_APP_SECRET must be set to a real Meta secret.")
+        if self.llm_provider.lower() == "gemini" and (
+            not self.gemini_api_key or self.gemini_api_key.startswith("AIza-replace")
+        ):
+            errors.append("GEMINI_API_KEY must be configured when llm_provider=gemini.")
+        return errors
 
 
 @lru_cache(maxsize=1)

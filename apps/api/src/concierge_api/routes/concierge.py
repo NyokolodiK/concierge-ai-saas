@@ -2,13 +2,15 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from concierge_api.agent.engine import ConciergeEngine, GeminiChatClient, OpenAIChatClient
 from concierge_api.agent.models import AgentReply, IncomingMessage
-from concierge_api.agent.rag import HybridKnowledgeRetriever
+from concierge_api.agent.rag import GeminiEmbeddingClient, HybridKnowledgeRetriever
 from concierge_api.agent.tools import ToolExecutor
 from concierge_api.config import get_settings
+from concierge_api.pms.base import PMSIntegrationError
 from concierge_api.pms.standalone import StandalonePMSAdapter
 from concierge_api.routes.payments import get_payfast_adapter
 
@@ -19,7 +21,8 @@ def get_concierge_engine(property_id: UUID | None = None) -> ConciergeEngine:
     """Construct a ConciergeEngine with standalone PMS, RAG retriever, and PayFast signer."""
     settings = get_settings()
     pms = StandalonePMSAdapter()
-    retriever = HybridKnowledgeRetriever()
+    embedder = GeminiEmbeddingClient(api_key=settings.gemini_api_key)
+    retriever = HybridKnowledgeRetriever(embedder=embedder)
     payfast = get_payfast_adapter()
     target_property = property_id or UUID("11111111-1111-1111-1111-111111111111")
 
@@ -58,3 +61,47 @@ async def concierge_chat(message: IncomingMessage) -> AgentReply:
     """Handle an incoming message from Web Widget or WhatsApp."""
     engine = get_concierge_engine(property_id=message.property_id)
     return await engine.handle_message(message)
+
+
+class DirectBookRequest(BaseModel):
+    property_id: UUID
+    quote_id: UUID
+    guest_name: str = Field(min_length=2, max_length=120)
+    guest_email: str | None = Field(default=None, max_length=180)
+    guest_phone: str | None = Field(default=None, max_length=40)
+    channel: str = Field(default="web_widget", pattern="^(web_widget|whatsapp)$")
+
+
+@router.post("/book")
+async def automated_direct_booking(body: DirectBookRequest) -> dict[str, object]:
+    """Convert a quote into a pending_deposit booking and return a signed PayFast URL."""
+    pms = StandalonePMSAdapter()
+    payfast = get_payfast_adapter()
+    try:
+        booking = await pms.confirm_booking(
+            property_id=body.property_id,
+            quote_id=body.quote_id,
+            channel=body.channel,
+            guest_name=body.guest_name,
+            guest_email=body.guest_email,
+            guest_phone=body.guest_phone,
+        )
+    except PMSIntegrationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    link = payfast.create_deposit_link(
+        property_id=body.property_id,
+        quote_id=body.quote_id,
+        booking_ref=booking.booking_ref,
+        amount_zar_cents=booking.deposit_zar_cents,
+        item_name=f"Lodge Deposit {booking.booking_ref}",
+        guest_name=body.guest_name,
+        guest_email=body.guest_email,
+    )
+    return {
+        "booking_id": str(booking.booking_id),
+        "booking_ref": booking.booking_ref,
+        "status": booking.status,
+        "deposit_zar_cents": booking.deposit_zar_cents,
+        "payment_url": link.payment_url,
+    }
