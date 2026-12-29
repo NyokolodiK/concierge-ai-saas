@@ -1,9 +1,12 @@
 """Red-team prompt injection, POPIA PII redaction, and DeepEval/Ragas CI tests."""
 
+import json
 from datetime import date
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
+import httpx
 import pytest
 
 from concierge_api.agent import (
@@ -13,7 +16,14 @@ from concierge_api.agent import (
     run_pre_llm_guardrails,
 )
 from concierge_api.agent.tools import ToolExecutor
-from concierge_api.evals import EvalCase, evaluate_concierge_batch
+from concierge_api.evals import (
+    EvalCase,
+    GeminiJudge,
+    GeminiJudgeConfig,
+    evaluate_concierge_batch,
+    evaluate_concierge_batch_async,
+)
+from concierge_api.evals.runner import main as eval_runner_main
 from concierge_api.pms.pricing import calculate_deposit_cents, calculate_nightly_breakdown
 
 PROPERTY_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -117,3 +127,97 @@ def test_deepeval_ragas_ci_hooks_across_supported_languages() -> None:
     assert metrics.tool_call_precision == 1.0
     assert metrics.multilingual_accuracy == 1.0
     assert metrics.rag_faithfulness >= 0.9
+
+
+@pytest.mark.asyncio
+async def test_gemini_judge_retries_429_and_redacts_popia_before_request() -> None:
+    attempts = 0
+    captured_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        captured_payloads.append(json.loads(request.content.decode("utf-8")))
+        if attempts == 1:
+            return httpx.Response(429, headers={"Retry-After": "0.01"}, json={"error": "rate limit"})
+        verdict = {
+            "faithfulness": 0.95,
+            "answer_relevance": 0.98,
+            "language_match": True,
+            "reason": "Grounded in solar and check-in context.",
+        }
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": json.dumps(verdict)}]}}
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    judge = GeminiJudge(
+        config=GeminiJudgeConfig(
+            api_key="test-gemini-free-tier-key",
+            model="gemini-2.5-flash",
+            max_retries=2,
+            base_backoff_seconds=0.01,
+        ),
+        transport=transport,
+    )
+
+    cases = [
+        EvalCase(
+            case_id="gemini-popia-1",
+            language="en",
+            user_query="My ID is 9001015009087, do you have solar power?",
+            expected_tools=["search_property_knowledge"],
+            actual_tools=["search_property_knowledge"],
+            retrieved_contexts=["100% solar powered lodge."],
+            actual_answer="Yes, we are 100% solar powered.",
+            expected_language="en",
+            actual_language="en",
+        )
+    ]
+    metrics = await evaluate_concierge_batch_async(cases, mode="gemini", judge=judge)
+
+    assert attempts == 2
+    assert metrics.passed is True
+    assert metrics.mode == "gemini:gemini-2.5-flash"
+    assert metrics.rag_faithfulness == 0.95
+    assert metrics.answer_relevance == 0.98
+    sent_text = captured_payloads[0]["contents"][0]["parts"][0]["text"]
+    assert "9001015009087" not in sent_text
+    assert "[REDACTED_SA_ID]" in sent_text
+
+
+@pytest.mark.asyncio
+async def test_evaluate_concierge_batch_async_falls_back_to_offline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    cases = [
+        EvalCase(
+            case_id="offline-1",
+            language="en",
+            user_query="Solar power?",
+            expected_tools=["search_property_knowledge"],
+            actual_tools=["search_property_knowledge"],
+            retrieved_contexts=["100% solar powered lodge."],
+            actual_answer="100% solar powered lodge.",
+            expected_language="en",
+            actual_language="en",
+        )
+    ]
+    metrics = await evaluate_concierge_batch_async(cases, mode="auto")
+    assert metrics.passed is True
+    assert metrics.mode == "offline"
+
+
+def test_eval_runner_cli_writes_json_report(tmp_path: Path) -> None:
+    out_file = tmp_path / "eval-report.json"
+    exit_code = eval_runner_main(["--mode", "offline", "--json-out", str(out_file)])
+    assert exit_code == 0
+    report = json.loads(out_file.read_text(encoding="utf-8"))
+    assert report["passed"] is True
+    assert report["mode"] == "offline"

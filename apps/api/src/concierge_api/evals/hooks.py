@@ -1,6 +1,10 @@
-"""DeepEval & Ragas evaluation hooks with deterministic offline CI fallbacks."""
+"""Evaluation hooks for RAG faithfulness, tool-call precision, and multilingual accuracy."""
 
+import asyncio
 from dataclasses import dataclass, field
+from typing import Literal
+
+from concierge_api.evals.gemini_judge import GeminiJudge, is_gemini_configured
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,8 @@ class EvalMetrics:
     tool_call_precision: float
     multilingual_accuracy: float
     passed: bool
+    answer_relevance: float = 1.0
+    mode: str = "offline"
     details: list[str] = field(default_factory=list)
 
 
@@ -99,5 +105,69 @@ def evaluate_concierge_batch(
         tool_call_precision=avg_tool,
         multilingual_accuracy=avg_lang,
         passed=passed,
-        details=[f"Evaluated {len(cases)} case(s)"],
+        mode="offline",
+        details=[f"Evaluated {len(cases)} case(s) offline"],
+    )
+
+
+async def evaluate_concierge_batch_async(
+    cases: list[EvalCase],
+    mode: Literal["auto", "gemini", "offline"] = "auto",
+    judge: GeminiJudge | None = None,
+    min_faithfulness: float = 0.5,
+    min_tool_precision: float = 0.9,
+    min_multilingual: float = 0.95,
+    min_relevance: float = 0.7,
+) -> EvalMetrics:
+    """Run batch evaluation using Gemini Free Tier judge when configured, else offline fallback."""
+    if not cases:
+        return EvalMetrics(1.0, 1.0, 1.0, True, answer_relevance=1.0, mode="offline", details=["No cases provided"])
+
+    use_gemini = mode == "gemini" or (mode == "auto" and (judge is not None or is_gemini_configured()))
+    if not use_gemini:
+        return evaluate_concierge_batch(
+            cases=cases,
+            min_faithfulness=min_faithfulness,
+            min_tool_precision=min_tool_precision,
+            min_multilingual=min_multilingual,
+        )
+
+    active_judge = judge or GeminiJudge()
+    verdicts = await asyncio.gather(
+        *(
+            active_judge.evaluate_case(
+                user_query=c.user_query,
+                retrieved_contexts=c.retrieved_contexts,
+                actual_answer=c.actual_answer,
+                expected_language=c.expected_language,
+            )
+            for c in cases
+        )
+    )
+
+    faith_scores = [v.faithfulness for v in verdicts]
+    rel_scores = [v.answer_relevance for v in verdicts]
+    tool_scores = [score_tool_call_precision(c.expected_tools, c.actual_tools) for c in cases]
+    lang_scores = [1.0 if v.language_match else 0.0 for v in verdicts]
+
+    avg_faith = round(sum(faith_scores) / len(faith_scores), 4)
+    avg_rel = round(sum(rel_scores) / len(rel_scores), 4)
+    avg_tool = round(sum(tool_scores) / len(tool_scores), 4)
+    avg_lang = round(sum(lang_scores) / len(lang_scores), 4)
+
+    passed = (
+        avg_faith >= min_faithfulness
+        and avg_rel >= min_relevance
+        and avg_tool >= min_tool_precision
+        and avg_lang >= min_multilingual
+    )
+    details = [f"{c.case_id}: {v.reason}" for c, v in zip(cases, verdicts, strict=True)]
+    return EvalMetrics(
+        rag_faithfulness=avg_faith,
+        tool_call_precision=avg_tool,
+        multilingual_accuracy=avg_lang,
+        answer_relevance=avg_rel,
+        passed=passed,
+        mode=f"gemini:{active_judge.config.model}",
+        details=details,
     )

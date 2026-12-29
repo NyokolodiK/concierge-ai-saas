@@ -20,6 +20,12 @@ jobs:
       - run: uv sync --extra dev
       - run: uv run ruff check src tests
       - run: uv run pytest -v
+      - run: uv run python -m concierge_api.evals.runner --mode offline
+      - name: Run live Gemini Free Tier evals (when secret is configured)
+        if: ${{ secrets.GEMINI_API_KEY != '' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m concierge_api.evals.runner --mode gemini
 
   frontend-build:
     runs-on: ubuntu-latest
