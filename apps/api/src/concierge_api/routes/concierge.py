@@ -14,6 +14,7 @@ from concierge_api.agent.models import AgentReply, IncomingMessage
 from concierge_api.agent.rag import GeminiEmbeddingClient, HybridKnowledgeRetriever
 from concierge_api.agent.tools import ToolExecutor
 from concierge_api.config import get_settings
+from concierge_api.db.pool import get_db_pool, tenant_connection
 from concierge_api.pms.base import PMSIntegrationError
 from concierge_api.pms.standalone import StandalonePMSAdapter
 from concierge_api.routes.payments import get_payfast_adapter
@@ -57,7 +58,54 @@ def get_concierge_engine(property_id: UUID | None = None) -> ConciergeEngine:
         )
     )
     executor = ToolExecutor(pms=pms, retriever=retriever, payment_link_builder=build_payment_url)
-    return ConciergeEngine(llm=llm, tool_executor=executor)
+    try:
+        pool = get_db_pool()
+    except RuntimeError:
+        pool = None
+    return ConciergeEngine(llm=llm, tool_executor=executor, pool=pool)
+
+
+@router.get("/history")
+async def get_conversation_history(
+    property_id: UUID,
+    session_id: str,
+) -> dict[str, object]:
+    """Return persisted messages for a widget or WhatsApp session."""
+    try:
+        pool = get_db_pool()
+    except RuntimeError:
+        return {"session_id": session_id, "messages": []}
+
+    async with tenant_connection(property_id, pool=pool) as conn:
+        conv = await conn.fetchrow(
+            "SELECT id FROM conversations WHERE session_id = $1",
+            session_id,
+        )
+        if conv is None:
+            return {"session_id": session_id, "messages": []}
+        rows = await conn.fetch(
+            """
+            SELECT id, role, content, created_at
+            FROM messages
+            WHERE conversation_id = $1 AND role IN ('guest', 'assistant', 'staff')
+            ORDER BY created_at ASC
+            LIMIT 50
+            """,
+            conv["id"],
+        )
+
+    return {
+        "session_id": session_id,
+        "messages": [
+            {
+                "id": str(r["id"]),
+                "role": "guest" if r["role"] == "guest" else "assistant",
+                "content": r["content"],
+                "timestamp": r["created_at"].strftime("%H:%M"),
+            }
+            for r in rows
+        ],
+    }
 
 
 @router.post("/chat", response_model=AgentReply)

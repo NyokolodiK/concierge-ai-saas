@@ -322,3 +322,38 @@ def test_automated_direct_booking_endpoint(monkeypatch: pytest.MonkeyPatch) -> N
     assert body["booking_ref"] == "BS-8821"
     assert body["status"] == "pending_deposit"
     assert "payfast" in body["payment_url"].lower()
+
+
+def test_concierge_history_endpoint_returns_saved_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    mock_conn = MagicMock()
+    now = datetime(2026, 7, 1, 14, 5, tzinfo=UTC)
+    mock_conn.fetchrow = AsyncMock(return_value={"id": CONV_ID})
+    mock_conn.fetch = AsyncMock(
+        return_value=[
+            {"id": MSG_ID, "role": "guest", "content": "Hi there", "created_at": now},
+            {"id": MSG_ID, "role": "assistant", "content": "Sawubona!", "created_at": now},
+        ]
+    )
+
+    @asynccontextmanager
+    async def fake_tenant_conn(property_id, pool=None):
+        yield mock_conn
+
+    monkeypatch.setattr("concierge_api.routes.concierge.get_db_pool", lambda: MagicMock())
+    monkeypatch.setattr("concierge_api.routes.concierge.tenant_connection", fake_tenant_conn)
+
+    client = TestClient(create_app())
+    res = client.get(
+        "/api/v1/concierge/history",
+        params={"property_id": str(PROPERTY_ID), "session_id": "web:hist-1"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["session_id"] == "web:hist-1"
+    assert len(data["messages"]) == 2
+    assert data["messages"][0]["role"] == "guest"
+    assert data["messages"][1]["content"] == "Sawubona!"

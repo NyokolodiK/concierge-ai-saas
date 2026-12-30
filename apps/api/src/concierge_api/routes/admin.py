@@ -213,9 +213,9 @@ async def list_admin_inbox(
     async with _admin_conn(property_id, conn_override) as conn:
         conv_rows = await conn.fetch(
             """
-            SELECT id, session_id, channel, guest_name, status, updated_at
+            SELECT id, session_id, channel, guest_name, status, last_message_at AS updated_at
             FROM conversations
-            ORDER BY updated_at DESC
+            ORDER BY last_message_at DESC
             LIMIT 30
             """
         )
@@ -276,7 +276,7 @@ async def send_staff_reply(
         await conn.execute(
             """
             UPDATE conversations
-            SET status = 'human_takeover', updated_at = now()
+            SET status = 'human_takeover', last_message_at = now()
             WHERE id = $1
             """,
             conv["id"],
@@ -312,7 +312,7 @@ async def update_conversation_status(
         row = await conn.fetchrow(
             """
             UPDATE conversations
-            SET status = $1, updated_at = now()
+            SET status = $1, last_message_at = now()
             WHERE session_id = $2
             RETURNING id, status
             """,

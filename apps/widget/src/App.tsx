@@ -1,4 +1,5 @@
-import { isOpen } from "./state";
+import { useEffect } from "preact/hooks";
+import { isOpen, loadWidgetHistory } from "./state";
 import { WIDGET_STYLES } from "./styles";
 import type { WidgetConfig } from "./types";
 import { ChatPanel } from "./components/ChatPanel";
@@ -9,6 +10,10 @@ interface AppProps {
 }
 
 export function App({ config }: AppProps) {
+  useEffect(() => {
+    void loadWidgetHistory(config);
+  }, [config.propertyId, config.apiUrl]);
+
   return (
     <>
       <style>{WIDGET_STYLES}</style>

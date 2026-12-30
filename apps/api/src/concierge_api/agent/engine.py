@@ -334,6 +334,100 @@ class ConciergeEngine:
                 raise ValueError(f"Unknown property_id: {property_id}")
             return dict(row)
 
+    async def _load_history_and_ensure_conversation(
+        self,
+        incoming: IncomingMessage,
+        limit: int = 12,
+    ) -> tuple[UUID | None, list[dict[str, Any]]]:
+        if self.pool is None:
+            return None, []
+        async with tenant_connection(incoming.property_id, pool=self.pool) as conn:
+            conv = await conn.fetchrow(
+                """
+                INSERT INTO conversations (property_id, session_id, channel, sender_id, guest_name)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (property_id, session_id)
+                DO UPDATE SET last_message_at = now()
+                RETURNING id
+                """,
+                incoming.property_id,
+                incoming.session_id,
+                incoming.channel,
+                incoming.sender_id,
+                incoming.guest_name,
+            )
+            conv_id: UUID = conv["id"]
+            rows = await conn.fetch(
+                """
+                SELECT role, content
+                FROM (
+                    SELECT role, content, created_at
+                    FROM messages
+                    WHERE conversation_id = $1 AND role IN ('guest', 'assistant', 'staff')
+                    ORDER BY created_at DESC
+                    LIMIT $2
+                ) sub
+                ORDER BY created_at ASC
+                """,
+                conv_id,
+                limit,
+            )
+        history: list[dict[str, Any]] = []
+        for r in rows:
+            mapped_role = "user" if r["role"] == "guest" else "assistant"
+            history.append({"role": mapped_role, "content": r["content"]})
+        return conv_id, history
+
+    async def _persist_turn(
+        self,
+        incoming: IncomingMessage,
+        conversation_id: UUID | None,
+        guest_text: str,
+        reply: AgentReply,
+    ) -> None:
+        if self.pool is None or conversation_id is None:
+            return
+        traces_json = json.dumps([t.model_dump(mode="json") for t in reply.tool_traces])
+        async with tenant_connection(incoming.property_id, pool=self.pool) as conn:
+            await conn.execute(
+                """
+                INSERT INTO messages (property_id, conversation_id, role, content)
+                VALUES ($1, $2, 'guest', $3)
+                """,
+                incoming.property_id,
+                conversation_id,
+                guest_text,
+            )
+            await conn.execute(
+                """
+                INSERT INTO messages (property_id, conversation_id, role, content, tool_calls)
+                VALUES ($1, $2, 'assistant', $3, $4::jsonb)
+                """,
+                incoming.property_id,
+                conversation_id,
+                reply.reply_text,
+                traces_json,
+            )
+            if reply.handoff is not None:
+                await conn.execute(
+                    """
+                    UPDATE conversations
+                    SET status = 'needs_human',
+                        escalation_reason = $1,
+                        escalation_urgency = $2,
+                        last_message_at = now()
+                    WHERE id = $3
+                    """,
+                    reply.handoff.reason,
+                    reply.handoff.urgency,
+                    conversation_id,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE conversations SET last_message_at = now() WHERE id = $1",
+                    conversation_id,
+                )
+
     async def handle_message(self, incoming: IncomingMessage) -> AgentReply:
         """Process a normalized guest message through guardrails and bounded tool loop."""
         guardrail = run_pre_llm_guardrails(incoming.text)
@@ -364,6 +458,7 @@ class ConciergeEngine:
             )
 
         prop = await self._load_property_context(incoming.property_id)
+        conversation_id, history_messages = await self._load_history_and_ensure_conversation(incoming)
         system_prompt = build_system_prompt(
             property_name=prop["name"],
             channel=incoming.channel,
@@ -373,6 +468,7 @@ class ConciergeEngine:
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
+            *history_messages,
             {"role": "user", "content": guardrail.redacted_text},
         ]
         ctx = ToolExecutionContext(
@@ -412,7 +508,7 @@ class ConciergeEngine:
                 )
 
             if not llm_response.tool_calls:
-                return AgentReply(
+                reply = AgentReply(
                     session_id=incoming.session_id,
                     reply_text=llm_response.content or "",
                     language=llm_response.detected_language,
@@ -421,6 +517,8 @@ class ConciergeEngine:
                     payment_ctas=ctx.payment_ctas,
                     handoff=ctx.handoff,
                 )
+                await self._persist_turn(incoming, conversation_id, guardrail.redacted_text, reply)
+                return reply
 
             messages.append(
                 {

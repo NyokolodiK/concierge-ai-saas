@@ -205,3 +205,69 @@ def test_gemini_chat_client_payload_and_tool_call_parsing() -> None:
     assert len(parsed.tool_calls) == 1
     assert parsed.tool_calls[0].name == "search_property_knowledge"
     assert parsed.tool_calls[0].arguments == {"query": "solar power"}
+
+
+@pytest.mark.asyncio
+async def test_engine_loads_and_persists_conversation_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    conv_id = UUID("99999999-9999-9999-9999-999999999999")
+    mock_conn = MagicMock()
+    mock_conn.fetchrow = AsyncMock(
+        side_effect=[
+            {
+                "name": "Bushveld Sanctuary Lodge",
+                "supported_languages": ["en"],
+                "reservations_manager_name": "Thandiwe Nkosi",
+                "whatsapp_number": "+27825550142",
+            },
+            {"id": conv_id},
+        ]
+    )
+    mock_conn.fetch = AsyncMock(
+        return_value=[
+            {"role": "guest", "content": "My name is Lerato."},
+            {"role": "assistant", "content": "Welcome Lerato! How can I help?"},
+        ]
+    )
+    mock_conn.execute = AsyncMock()
+
+    @asynccontextmanager
+    async def fake_acquire():
+        yield mock_conn
+
+    @asynccontextmanager
+    async def fake_tenant_conn(property_id, pool=None):
+        yield mock_conn
+
+    mock_pool = MagicMock()
+    mock_pool.acquire = fake_acquire
+    monkeypatch.setattr("concierge_api.agent.engine.tenant_connection", fake_tenant_conn)
+
+    captured_messages: list[dict] = []
+
+    class CapturingLLM:
+        async def complete(self, messages, tools):
+            captured_messages.extend(messages)
+            return LLMResponse(content="Nice to see you again, Lerato!")
+
+    engine = ConciergeEngine(
+        llm=CapturingLLM(),
+        tool_executor=ToolExecutor(pms=MagicMock(), retriever=MagicMock()),
+        pool=mock_pool,
+    )
+    reply = await engine.handle_message(
+        IncomingMessage(
+            property_id=PROPERTY_ID,
+            session_id="web:persist-1",
+            channel="web_widget",
+            sender_id="web:persist-1",
+            text="Do you remember my name?",
+        )
+    )
+    assert reply.reply_text == "Nice to see you again, Lerato!"
+    assert [m["role"] for m in captured_messages] == ["system", "user", "assistant", "user"]
+    assert captured_messages[1]["content"] == "My name is Lerato."
+    assert mock_conn.execute.await_count == 3  # guest insert, assistant insert, last_message_at update

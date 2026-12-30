@@ -7,10 +7,50 @@ export const isThinking = signal(false);
 export const inputDraft = signal("");
 export const activeHandoff = signal<HandoffData | null>(null);
 
-const sessionId =
+const fallbackSessionId =
   typeof crypto !== "undefined" && "randomUUID" in crypto
     ? `web:${crypto.randomUUID()}`
     : `web:${Date.now()}`;
+
+export function getSessionId(propertyId: string): string {
+  const key = `wc_session_${propertyId}`;
+  try {
+    const existing = window.localStorage.getItem(key);
+    if (existing) return existing;
+    const created =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? `web:${crypto.randomUUID()}`
+        : `web:${Date.now()}`;
+    window.localStorage.setItem(key, created);
+    return created;
+  } catch {
+    return fallbackSessionId;
+  }
+}
+
+export async function loadWidgetHistory(config: WidgetConfig): Promise<void> {
+  const sid = getSessionId(config.propertyId);
+  const apiBase = config.apiUrl.replace(/\/$/, "");
+  try {
+    const res = await fetch(
+      `${apiBase}/api/v1/concierge/history?property_id=${encodeURIComponent(config.propertyId)}&session_id=${encodeURIComponent(sid)}`
+    );
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      messages?: Array<{ id: string; role: "guest" | "assistant"; content: string; timestamp: string }>;
+    };
+    if (data.messages && data.messages.length > 0) {
+      messages.value = data.messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp,
+      }));
+    }
+  } catch {
+    // Keep welcome message when offline
+  }
+}
 
 export const messages = signal<ChatMessage[]>([
   {
@@ -50,12 +90,13 @@ export async function sendWidgetMessage(text: string, config: WidgetConfig): Pro
   inputDraft.value = "";
   isThinking.value = true;
 
+  const sid = getSessionId(config.propertyId);
   const apiBase = config.apiUrl.replace(/\/$/, "");
   const payload = JSON.stringify({
     property_id: config.propertyId,
-    session_id: sessionId,
+    session_id: sid,
     channel: "web_widget",
-    sender_id: sessionId,
+    sender_id: sid,
     text: trimmed,
   });
 
